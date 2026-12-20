@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="it"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Hexapod BLE</title>
+<style>
+  * { box-sizing: border-box; -webkit-user-select: none; user-select: none; }
+  html, body { margin: 0; height: 100%; background: #15181d; color: #e6e6e6;
+               font-family: system-ui, sans-serif; overflow: hidden; touch-action: none; }
+  .wrap { display: flex; height: 100%; align-items: center; justify-content: space-between; padding: 16px; gap: 16px; }
+  .side { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+  .label { font-size: 13px; color: #9aa3ad; }
+  .joy { width: min(36vw, 36vh, 240px); aspect-ratio: 1; border-radius: 50%;
+         background: radial-gradient(circle, #2a2f37 0%, #20242a 70%); border: 2px solid #3a414b;
+         position: relative; touch-action: none; }
+  .joy.h { border-radius: 999px; aspect-ratio: auto; height: calc(min(36vw, 36vh, 240px) * 0.4); }
+  .knob { position: absolute; left: 50%; top: 50%; width: 38%; aspect-ratio: 1; margin: -19% 0 0 -19%;
+          border-radius: 50%; background: #4f8cff; box-shadow: 0 2px 10px #0008; pointer-events: none; }
+  .joy.h .knob { width: auto; height: 80%; margin: 0; top: 10%; left: 50%; translate: -50% 0; }
+  .center { flex: 1; max-width: 360px; display: flex; flex-direction: column; gap: 10px; align-items: stretch; }
+  button { font-size: 16px; padding: 10px; border-radius: 10px; border: 0; background: #2d6cdf;
+           color: #fff; font-weight: 600; touch-action: manipulation; }
+  .seg { display: flex; gap: 4px; }
+  .seg button { flex: 1; font-size: 12px; padding: 9px 2px; background: #2a2f37; color: #9aa3ad; }
+  .seg button.on { background: #3fa86b; color: #fff; }
+  .seg button.wait { outline: 2px dashed #d9822b; color: #fff; }
+  .row { display: flex; flex-direction: column; gap: 2px; font-size: 13px; }
+  .row span { display: flex; justify-content: space-between; color: #9aa3ad; }
+  input[type=range] { width: 100%; }
+  #status { font-size: 12px; color: #9aa3ad; text-align: center; min-height: 1.2em; }
+  #status.err { color: #ff6b6b; }
+  .gray { background: #3a414b; }
+  .orange { background: #d9822b; }
+  #status.warn { color: #ffb454; }
+
+  /* --- schermata manuale --- */
+  #manual { display: none; height: 100%; overflow-y: auto; padding: 10px; touch-action: pan-y; }
+  .mbar { display: flex; gap: 8px; margin-bottom: 8px; align-items: center; }
+  .mbar .grow { flex: 1; font-size: 12px; color: #9aa3ad; text-align: center; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; max-width: 900px; margin: 0 auto; }
+  .card { background: #1d2127; border: 1px solid #2e343c; border-radius: 10px; padding: 8px 10px; }
+  .card h3 { margin: 0 0 4px; font-size: 14px; display: flex; justify-content: space-between; }
+  .card h3 small { color: #9aa3ad; font-weight: 400; }
+  .ctl { display: grid; grid-template-columns: 44px 34px 1fr 34px 40px; gap: 4px; align-items: center; font-size: 12px; color: #9aa3ad; }
+  .ctl button { padding: 4px 0; font-size: 16px; background: #2a2f37; border-radius: 6px; }
+  .ctl b { color: #e6e6e6; text-align: right; }
+  .hint { font-size: 10px; color: #6b737d; display: flex; justify-content: space-between; margin: -2px 82px 4px 82px; }
+
+  /* --- schermata di connessione --- */
+  #ov { position: fixed; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center;
+        background: #15181df2; padding: 24px; }
+  #ov .box { display: flex; flex-direction: column; gap: 14px; align-items: center; text-align: center; max-width: 420px; }
+  #ovMsg { font-size: 15px; color: #cfd5db; line-height: 1.4; }
+  #ov button { padding: 14px 22px; font-size: 18px; }
+</style></head>
+<body>
+<div class="wrap" id="walk">
+  <div class="side">
+    <div class="joy" id="joyL"><div class="knob"></div></div>
+    <div class="label">Movimento (WASD)</div>
+  </div>
+
+  <div class="center">
+    <div class="seg" id="gaitSeg"></div>
+    <div class="seg" id="speedSeg">
+      <button data-s="lenta">Lenta</button>
+      <button data-s="media">Media</button>
+      <button data-s="veloce">Veloce</button>
+    </div>
+    <div class="row"><span>Altezza corpo (angolo a terra) <b id="standV"></b></span>
+      <input type="range" id="stand" step="1"></div>
+    <div class="row"><span>Altezza passo <b id="stepV"></b></span>
+      <input type="range" id="step" min="5" step="1"></div>
+    <div id="status">connessione...</div>
+    <button class="gray" id="toManual">Controllo gamba per gamba</button>
+  </div>
+
+  <div class="side">
+    <div class="joy h" id="joyR"><div class="knob"></div></div>
+    <div class="label">Sterzo (Q / E)</div>
+  </div>
+</div>
+
+<div id="manual">
+  <div class="mbar">
+    <button class="gray" id="toWalk">&larr; Cammina</button>
+    <div class="grow" id="mstatus"></div>
+    <button class="orange" id="reset">Reset posizione</button>
+  </div>
+  <div class="grid" id="grid"></div>
+</div>
+
+<div id="ov"><div class="box"><div id="ovMsg">Accendi il robot, attiva il Bluetooth e la posizione del telefono, poi premi il pulsante.</div><button id="ovBtn">Connetti al robot</button></div></div>
+
+<script>
+const CFG = {"speed": "media", "stand": 75, "step": 30, "liftMin": 60, "liftMax": 125, "gait": "tripod", "gaits": ["wave", "ripple", "tetrapod", "tripod", "bipod"], "legs": [{"name": "RF", "smin": 77, "smax": 143}, {"name": "RM", "smin": 77, "smax": 103}, {"name": "RR", "smin": 45, "smax": 103}, {"name": "LF", "smin": 37, "smax": 103}, {"name": "LM", "smin": 77, "smax": 103}, {"name": "LR", "smin": 77, "smax": 125}]};
+
+class Joy {
+  constructor(el, horizontalOnly) {
+    this.el = el; this.knob = el.querySelector('.knob'); this.h = horizontalOnly;
+    this.x = 0; this.y = 0; this.id = null;
+    el.addEventListener('pointerdown', e => { this.id = e.pointerId; el.setPointerCapture(e.pointerId); this.move(e); });
+    el.addEventListener('pointermove', e => { if (e.pointerId === this.id) this.move(e); });
+    const end = e => { if (e.pointerId === this.id) { this.id = null; this.set(0, 0); } };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  }
+  travel() {
+    const r = this.el.getBoundingClientRect(), k = this.knob.getBoundingClientRect();
+    return [(r.width - k.width) / 2, (r.height - k.height) / 2];
+  }
+  move(e) {
+    const r = this.el.getBoundingClientRect(), [tx, ty] = this.travel();
+    let x = (e.clientX - r.left - r.width / 2) / tx;
+    let y = this.h ? 0 : -(e.clientY - r.top - r.height / 2) / ty;
+    const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+    this.set(x, y);
+  }
+  set(x, y) {
+    this.x = x; this.y = y;
+    const [tx, ty] = this.travel();
+    this.knob.style.transform = `translate(${x * tx}px, ${-y * ty}px)`;
+  }
+}
+
+const joyL = new Joy(document.getElementById('joyL'), false);
+const joyR = new Joy(document.getElementById('joyR'), true);
+
+// tastiera (per il PC)
+const keys = new Set();
+addEventListener('keydown', e => keys.add(e.key.toLowerCase()));
+addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+const kb = (a, b) => (keys.has(a) ? 1 : 0) - (keys.has(b) ? 1 : 0);
+
+// slider
+const sl = {};
+function setupSlider(id, min, max, val, fmt) {
+  const el = document.getElementById(id), out = document.getElementById(id + 'V');
+  if (min !== null) el.min = min;
+  if (max !== null) el.max = max;
+  el.value = val;
+  const upd = () => { out.textContent = fmt(+el.value); };
+  el.addEventListener('input', upd); upd();
+  sl[id] = el;
+}
+setupSlider('stand', CFG.liftMin, 100, CFG.stand, v => v + '°');
+setupSlider('step', null, CFG.liftMax - CFG.liftMin, CFG.step, v => v + '°');
+
+// velocita' (3 livelli)
+let speed = CFG.speed;
+const segBtns = document.querySelectorAll('#speedSeg button');
+const showSpeed = () => segBtns.forEach(b => b.classList.toggle('on', b.dataset.s === speed));
+segBtns.forEach(b => b.onclick = () => { speed = b.dataset.s; showSpeed(); });
+showSpeed();
+
+// andature
+let gait = CFG.gait;
+const gaitSeg = document.getElementById('gaitSeg');
+const gaitBtns = CFG.gaits.map(g => {
+  const b = document.createElement('button');
+  b.textContent = g.toUpperCase(); b.onclick = () => { gait = g; };
+  gaitSeg.appendChild(b); return [g, b];
+});
+function showGait(active) {
+  gaitBtns.forEach(([g, b]) => {
+    b.classList.toggle('on', g === active);
+    b.classList.toggle('wait', g === gait && g !== active);
+  });
+}
+showGait(gait);
+
+// --- schermata manuale ---
+let view = 'walk';
+let lastLegs = null;
+const manual = {};          // nome -> [servo0, servo1]
+const ctl = {};             // nome -> {hip: input, lift: input, hipV, liftV}
+const ORDER = ['LF', 'RF', 'LM', 'RM', 'LR', 'RR'];
+const grid = document.getElementById('grid');
+
+function makeCtl(name, idx, label, min, max, rtl) {
+  const row = document.createElement('div'); row.className = 'ctl';
+  row.innerHTML = `<span>${label}</span><button>&minus;</button>
+    <input type="range" min="${min}" max="${max}" step="0.5" ${rtl ? 'dir="rtl"' : ''}>
+    <button>+</button><b></b>`;
+  const [minus, plus] = row.querySelectorAll('button');
+  const input = row.querySelector('input'), out = row.querySelector('b');
+  const set = v => {
+    v = Math.min(max, Math.max(min, v));
+    manual[name][idx] = v; input.value = v; out.textContent = v.toFixed(1) + '°';
+  };
+  input.addEventListener('input', () => set(+input.value));
+  // + / - muovono nel verso della barra (per le zampe sinistre la barra anca e' invertita)
+  const stepBtn = (btn, dirSign) => {
+    let timer = null;
+    const go = () => set(manual[name][idx] + dirSign * (rtl ? -1 : 1));
+    btn.addEventListener('pointerdown', e => { e.preventDefault(); go(); timer = setInterval(go, 120); });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => btn.addEventListener(ev, () => clearInterval(timer)));
+  };
+  stepBtn(minus, -1); stepBtn(plus, +1);
+  return { row, set };
+}
+
+CFG.legs.forEach(l => { manual[l.name] = [90, CFG.stand]; });
+ORDER.forEach(name => {
+  const l = CFG.legs.find(x => x.name === name);
+  const left = name[0] === 'L';
+  const card = document.createElement('div'); card.className = 'card';
+  card.innerHTML = `<h3><span>${name}</span>
+    <small>anca ${l.smin}–${l.smax}° · alza ${CFG.liftMin}–${CFG.liftMax}°</small></h3>`;
+  const hip = makeCtl(name, 0, 'anca', l.smin, l.smax, left);
+  const hint1 = document.createElement('div'); hint1.className = 'hint';
+  hint1.innerHTML = '<span>indietro</span><span>avanti</span>';
+  const lift = makeCtl(name, 1, 'alza', CFG.liftMin, CFG.liftMax, false);
+  const hint2 = document.createElement('div'); hint2.className = 'hint';
+  hint2.innerHTML = '<span>giù</span><span>su</span>';
+  card.append(hip.row, hint1, lift.row, hint2);
+  grid.appendChild(card);
+  ctl[name] = { hip, lift };
+});
+
+function setManual(name, hip, lift) { ctl[name].hip.set(hip); ctl[name].lift.set(lift); }
+
+document.getElementById('toManual').onclick = async () => {
+  // parte dalla posizione attuale, cosi' le zampe non scattano
+  await requestLegs();
+  CFG.legs.forEach(l => {
+    const [h, li] = (lastLegs && lastLegs[l.name]) ? lastLegs[l.name] : [90, +sl.stand.value];
+    setManual(l.name, h, li);
+  });
+  view = 'manual';
+  document.getElementById('walk').style.display = 'none';
+  document.getElementById('manual').style.display = 'block';
+};
+document.getElementById('toWalk').onclick = () => {
+  view = 'walk';
+  document.getElementById('manual').style.display = 'none';
+  document.getElementById('walk').style.display = 'flex';
+};
+document.getElementById('reset').onclick = () => {
+  CFG.legs.forEach(l => setManual(l.name, 90, +sl.stand.value));
+};
+
+// --- comunicazione col robot (Bluetooth BLE) ---
+const NUS = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const RXC = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';   // la pagina scrive qui
+const TXC = '6e400003-b5a3-f393-e0a9-e50e24dcca9e';   // il robot risponde qui
+const SPEEDS = ['lenta', 'media', 'veloce'];
+const MODES = { w: 'in cammino', h: 'ritorno a riposo', i: 'fermo', m: 'manuale' };
+const DZ = 0.08;   // zona morta senza salto: appena fuori dalla zona il valore riparte da 0
+const dz = v => Math.abs(v) < DZ ? 0 : Math.sign(v) * (Math.abs(v) - DZ) / (1 - DZ);
+const statusEl = document.getElementById('status'), mstatus = document.getElementById('mstatus');
+const ov = document.getElementById('ov'), ovMsg = document.getElementById('ovMsg'), ovBtn = document.getElementById('ovBtn');
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+let dev = null, rx = null, tx = null, connected = false;
+let pendM = null, pumping = false, sent = {}, rxbuf = '', tickN = 0, writeErr = 0;
+let legsGot = 0, legsResolve = null;
+const queue = [];
+const st = { gait: CFG.gait, mode: 'i', freq: 0, pending: null, sim: false, diag: [0, 0] };
+
+function showOverlay(msg, withButton) {
+  ovMsg.textContent = msg; ovBtn.style.display = withButton ? '' : 'none'; ov.style.display = 'flex';
+}
+
+// --- invio: una scrittura alla volta; il movimento (M) sostituisce quello non ancora inviato ---
+async function pump() {
+  if (pumping || !connected) return;
+  pumping = true;
+  try {
+    while (connected && (queue.length || pendM)) {
+      let msg;
+      if (queue.length) msg = queue.shift(); else { msg = pendM; pendM = null; }
+      const data = enc.encode(msg);
+      if (rx.writeValueWithoutResponse) await rx.writeValueWithoutResponse(data); else await rx.writeValue(data);
+    }
+  } catch (e) { writeErr++; }
+  pumping = false;
+}
+
+// --- ricezione ---
+function onNotify(ev) {
+  rxbuf += dec.decode(ev.target.value);
+  let i;
+  while ((i = rxbuf.indexOf('\n')) >= 0) { parse(rxbuf.slice(0, i)); rxbuf = rxbuf.slice(i + 1); }
+  if (rxbuf.length > 100) rxbuf = '';
+}
+function parse(line) {
+  const p = line.trim().split(',');
+  if (p[0] === 'T') {
+    st.gait = CFG.gaits[+p[1]] || st.gait; st.mode = p[2]; st.freq = (+p[3]) / 100;
+    st.pending = (+p[4] >= 0) ? CFG.gaits[+p[4]] : null; st.sim = p[5] === '1';
+    render();
+  } else if (p[0] === 'D') {
+    st.diag = [+p[1], +p[2]]; render();
+  } else if (p[0] === 'L') {
+    const l = CFG.legs[+p[1]];
+    if (l) { lastLegs = lastLegs || {}; lastLegs[l.name] = [+p[2], +p[3]]; legsGot++; }
+    if (legsGot >= CFG.legs.length && legsResolve) legsResolve();
+  }
+}
+function requestLegs() {
+  return new Promise(res => {
+    if (!connected) return res();
+    legsGot = 0; legsResolve = res; lastLegs = null;
+    queue.push('Q\n'); pump();
+    setTimeout(res, 700);
+  });
+}
+function render() {
+  if (!connected) return;
+  showGait(st.gait);
+  statusEl.className = '';
+  statusEl.textContent = (st.sim ? 'SIMULAZIONE · ' : '') + st.gait.toUpperCase() + ' · ' + (MODES[st.mode] || st.mode) +
+    (st.mode === 'w' ? ' · ' + st.freq.toFixed(2) + ' cicli/s' : '') +
+    (st.pending ? ' · poi ' + st.pending.toUpperCase() : '') +
+    ' · calcolo ' + st.diag[0] + ' ms · ciclo ' + st.diag[1] + ' ms' + (writeErr ? ' · err ' + writeErr : '');
+  mstatus.textContent = (st.sim ? 'SIMULAZIONE · ' : '') + (st.mode === 'm' ? 'manuale' : 'attendo...');
+}
+
+// --- ogni 80 ms: movimento + impostazioni cambiate ---
+function tick() {
+  if (!connected) return;
+  const walking = view === 'walk';
+  const q = v => Math.round(Math.max(-1, Math.min(1, v)) * 100);
+  const f = walking ? (dz(joyL.y) || kb('w', 's')) : 0;
+  const s = walking ? (dz(joyL.x) || kb('d', 'a')) : 0;
+  const t = walking ? (dz(joyR.x) || kb('e', 'q')) : 0;
+  pendM = 'M,' + q(f) + ',' + q(s) + ',' + q(t) + '\n';
+  const put = (key, msg) => { if (sent[key] !== msg) { sent[key] = msg; queue.push(msg); } };
+  put('G', 'G,' + CFG.gaits.indexOf(gait) + '\n');
+  put('P', 'P,' + SPEEDS.indexOf(speed) + '\n');
+  put('H', 'H,' + Math.round(+sl.stand.value) + ',' + Math.round(+sl.step.value) + '\n');
+  put('V', 'V,' + (walking ? 'w' : 'm') + '\n');
+  if (!walking) CFG.legs.forEach((l, i) =>
+    put('A' + i, 'A,' + i + ',' + manual[l.name][0].toFixed(1) + ',' + manual[l.name][1].toFixed(1) + '\n'));
+  if (++tickN % 25 === 0) sent = {};      // ogni 2 s rimanda tutto, nel caso un messaggio si fosse perso
+  pump();
+}
+setInterval(tick, 80);
+
+// --- connessione ---
+async function openLink() {
+  const server = await dev.gatt.connect();
+  const svc = await server.getPrimaryService(NUS);
+  rx = await svc.getCharacteristic(RXC);
+  tx = await svc.getCharacteristic(TXC);
+  tx.addEventListener('characteristicvaluechanged', onNotify);
+  await tx.startNotifications();
+  rxbuf = ''; sent = {}; queue.length = 0; pendM = null; tickN = 0; pumping = false;
+  connected = true;
+  ov.style.display = 'none';
+  statusEl.textContent = 'connesso';
+}
+function onDisc() {
+  connected = false; queue.length = 0; pendM = null;
+  showOverlay('Connessione persa. Provo a ricollegarmi...', false);
+  autoReconnect();
+}
+async function autoReconnect() {
+  for (let i = 0; i < 6 && !connected; i++) {
+    await new Promise(r => setTimeout(r, 800));
+    try { await openLink(); return; } catch (e) { /* riprova */ }
+  }
+  if (!connected) showOverlay('Non riesco a ricollegarmi. Controlla che il robot sia acceso e riprova.', true);
+}
+function connect() {                       // deve partire direttamente dal tocco sul pulsante
+  if (!window.isSecureContext || !navigator.bluetooth) {
+    showOverlay('Questo browser non puo\' usare il Bluetooth. Apri la pagina con Chrome su Android (indirizzo https).', false);
+    return;
+  }
+  showOverlay('Cerco il robot...', false);
+  navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'TOUHOU' }], optionalServices: [NUS] })
+    .then(d => {
+      if (!d.hooked) { d.hooked = true; d.addEventListener('gattserverdisconnected', onDisc); }
+      dev = d;
+      return openLink();
+    })
+    .catch(e => showOverlay('Non connesso: ' + (e && e.message ? e.message : e), true));
+}
+ovBtn.onclick = connect;
+
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script>
+</body></html>
